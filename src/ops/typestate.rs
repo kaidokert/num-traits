@@ -364,9 +364,10 @@ impl<T: HasBitPos> PowerOfTwo<T> {
         T: [c0nst] IsPowerOfTwo + [c0nst] PrimBits,
     {
         if value.is_power_of_two() {
-            let width = T::ZERO.count_zeros();
-            // `value` is a power of two, so `exp < width` (= `T::BITS`).
-            let exp = width - 1 - value.leading_zeros();
+            // A power of two's exponent is its trailing-zero count, which
+            // needs no width, so it holds for a carrier whose width varies
+            // by value (its `ZERO` narrower than `value`).
+            let exp = value.trailing_zeros();
             if !fits_storage::<T>(exp) {
                 return None;
             }

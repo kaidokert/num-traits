@@ -374,10 +374,11 @@ fn wide_carrier_proves_every_position() {
 // ── a carrier whose safe trait impls lie ─────────────────────────────────────
 
 /// One byte of storage that claims to be 64 bits wide, and claims every value
-/// is a power of two with its top bit set. `PrimBits` and `IsPowerOfTwo` are
+/// is a power of two at a position up to 63. `PrimBits` and `IsPowerOfTwo` are
 /// safe traits, so the proofs must stay sound against this: their accessors
 /// tell the optimiser `position < 8 * size_of::<T>()`, and the generic
-/// constructors check that bound instead of trusting the claimed width.
+/// constructors check that bound instead of trusting the claimed width or
+/// exponent.
 #[derive(Copy, Clone, Debug)]
 struct Liar(u8);
 
@@ -434,7 +435,7 @@ impl PrimBits for Liar {
         self.0 as u32 % 64
     }
     fn trailing_zeros(self) -> u32 {
-        0
+        self.0 as u32 % 64
     }
     fn rotate_left(self, _: u32) -> Self {
         self
@@ -489,9 +490,9 @@ fn lying_carrier_cannot_prove_past_its_storage() {
     for k in 8..64 {
         assert!(bitindex_from_caps::<Liar>(k).is_none(), "index {k}");
     }
-    // `leading_zeros` = value % 64, so the claimed exponent is 63 - value % 64.
+    // `trailing_zeros` = value % 64, so that is the claimed exponent.
     for value in 0..=u8::MAX {
-        let exp = 63 - u32::from(value) % 64;
+        let exp = u32::from(value) % 64;
         let proof = pow2_from_caps(Liar(value));
         if exp < 8 {
             assert_eq!(proof.map(|p| p.exp()), Some(exp), "value {value}");
@@ -500,4 +501,140 @@ fn lying_carrier_cannot_prove_past_its_storage() {
             assert!(proof.is_none(), "value {value}");
         }
     }
+}
+
+// ── a carrier whose width varies by value ─────────────────────────────────────
+
+/// A value that carries its own width, as a heapless big integer does: `ZERO`
+/// is zero bits wide and `2^k` is `k + 1`. Only what `PrimBits` and
+/// `IsPowerOfTwo` need; the methods the proofs never call are `unreachable!`.
+#[derive(Copy, Clone, Debug)]
+struct Varying {
+    bits: u64,
+    width: u32,
+}
+
+impl Varying {
+    fn bit(k: u32) -> Self {
+        Varying {
+            bits: 1 << k,
+            width: k + 1,
+        }
+    }
+}
+
+impl Not for Varying {
+    type Output = Self;
+    fn not(self) -> Self {
+        unreachable!("not used by the proofs")
+    }
+}
+impl BitAnd for Varying {
+    type Output = Self;
+    fn bitand(self, _: Self) -> Self {
+        unreachable!("not used by the proofs")
+    }
+}
+impl BitOr for Varying {
+    type Output = Self;
+    fn bitor(self, _: Self) -> Self {
+        unreachable!("not used by the proofs")
+    }
+}
+impl BitXor for Varying {
+    type Output = Self;
+    fn bitxor(self, _: Self) -> Self {
+        unreachable!("not used by the proofs")
+    }
+}
+impl Shl<usize> for Varying {
+    type Output = Self;
+    fn shl(self, _: usize) -> Self {
+        unreachable!("not used by the proofs")
+    }
+}
+impl Shr<usize> for Varying {
+    type Output = Self;
+    fn shr(self, _: usize) -> Self {
+        unreachable!("not used by the proofs")
+    }
+}
+impl ConstZero for Varying {
+    const ZERO: Self = Varying { bits: 0, width: 0 };
+}
+impl ConstOne for Varying {
+    const ONE: Self = Varying { bits: 1, width: 1 };
+}
+
+impl PrimBits for Varying {
+    fn count_ones(self) -> u32 {
+        self.bits.count_ones()
+    }
+    fn count_zeros(self) -> u32 {
+        self.width - self.bits.count_ones()
+    }
+    fn leading_zeros(self) -> u32 {
+        self.width - (u64::BITS - self.bits.leading_zeros())
+    }
+    fn trailing_zeros(self) -> u32 {
+        if self.bits == 0 {
+            self.width
+        } else {
+            self.bits.trailing_zeros()
+        }
+    }
+    fn rotate_left(self, _: u32) -> Self {
+        unreachable!()
+    }
+    fn rotate_right(self, _: u32) -> Self {
+        unreachable!()
+    }
+    fn signed_shl(self, _: u32) -> Self {
+        unreachable!()
+    }
+    fn signed_shr(self, _: u32) -> Self {
+        unreachable!()
+    }
+    fn unsigned_shl(self, _: u32) -> Self {
+        unreachable!()
+    }
+    fn unsigned_shr(self, _: u32) -> Self {
+        unreachable!()
+    }
+    fn swap_bytes(self) -> Self {
+        unreachable!()
+    }
+    fn from_be(_: Self) -> Self {
+        unreachable!()
+    }
+    fn from_le(_: Self) -> Self {
+        unreachable!()
+    }
+    fn to_be(self) -> Self {
+        unreachable!()
+    }
+    fn to_le(self) -> Self {
+        unreachable!()
+    }
+}
+
+impl HasBitPos for Varying {
+    type BitPos = BitPos8;
+}
+
+impl IsPowerOfTwo for Varying {
+    fn is_power_of_two(self) -> bool {
+        self.bits.count_ones() == 1
+    }
+}
+
+/// `ZERO` is zero bits wide, so the exponent can't come from the type's width.
+#[test]
+fn value_width_carrier_proves_its_powers() {
+    for k in 0..u64::BITS {
+        let proof = pow2_from_caps(Varying::bit(k));
+        assert_eq!(proof.map(|p| p.exp()), Some(k), "2^{k}");
+    }
+    assert!(pow2_from_caps(Varying::ZERO).is_none());
+    assert!(pow2_from_caps(Varying { bits: 6, width: 3 }).is_none());
 }
