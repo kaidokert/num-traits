@@ -658,8 +658,8 @@ macro_rules! bit_index_impl {
             }
 
             // Both rounding shifts shift only by `k` or by a constant. An
-            // amount derived from `k` (`BITS - k`, `k - 1`) would need a
-            // `k == 0` case, after which LLVM may keep the shift mask.
+            // amount derived from `k` (`BITS - k`, `k - 1`) needs a `k == 0`
+            // branch, and with it LLVM keeps the shift mask despite the proof.
             #[inline]
             fn shr_round(self, index: BitIndex<$t>) -> $t {
                 let k = index.get();
@@ -1653,7 +1653,7 @@ mod tests {
         rounding_exhaustive!(u8, i8);
     }
 
-    // Safe code only; too slow to be worth interpreting.
+    // Safe code, so Miri has nothing to check, and the sweep is slow there.
     #[test]
     #[cfg_attr(miri, ignore)]
     fn rounding_shifts_exhaustive_16_bit() {
