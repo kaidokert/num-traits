@@ -8,7 +8,8 @@
 //!
 //! Resident families:
 //! - [`PowerOfTwo`] + [`PowerOfTwoOps`] (unsigned): div/rem/align as shifts/masks.
-//! - [`BitIndex`] + [`BitIndexOps`] (all ints): shift by an amount proven `< BITS`.
+//! - [`BitIndex`] + [`BitIndexOps`] (all ints): shift by an amount proven `< BITS`,
+//!   including division by `2^k` rounded to nearest or toward zero.
 //! - [`HasNonZero`] bridge to [`core::num::NonZero`] (all ints) + [`DivNonZero`]
 //!   (unsigned): infallible division.
 //! - [`NonNegative`] / [`Positive`] (signed): unsigned cast, `abs`, `isqrt`, plus
@@ -613,13 +614,22 @@ pub c0nst trait BitIndexOps: Sized + HasBitPos {
     /// `self << index`, total because `index < BITS`.
     fn shl_index(self, index: BitIndex<Self>) -> Self::Output;
 
-    /// `self >> index`, total because `index < BITS`.
+    /// `self >> index`, total because `index < BITS`. Divides by
+    /// `2^index` rounding toward negative infinity.
     fn shr_index(self, index: BitIndex<Self>) -> Self::Output;
+
+    /// `self / 2^index` rounded to the nearest integer, ties away from zero
+    /// (the rounding of [`f64::round`]). Total: the result always fits, and
+    /// an index of zero returns `self`.
+    fn shr_round(self, index: BitIndex<Self>) -> Self::Output;
+
+    /// `self / 2^index` rounded toward zero (the rounding of `/`). Total.
+    fn shr_trunc(self, index: BitIndex<Self>) -> Self::Output;
 }
 }
 
 macro_rules! bit_index_impl {
-    ($($t:ty),+) => {$(
+    ($($t:ty => $u:ty, $signed:literal);+ $(;)?) => {$(
         impl BitIndex<$t> {
             /// Checked constructor: `Some` iff `index < <$t>::BITS`.
             #[inline]
@@ -646,6 +656,38 @@ macro_rules! bit_index_impl {
             fn shr_index(self, index: BitIndex<$t>) -> $t {
                 self >> index.get()
             }
+
+            // Both rounding shifts shift only by `k` or by a constant. An
+            // amount derived from `k` (`BITS - k`, `k - 1`) needs a `k == 0`
+            // branch, and with it LLVM keeps the shift mask despite the proof.
+            #[inline]
+            fn shr_round(self, index: BitIndex<$t>) -> $t {
+                let k = index.get();
+                let one = (1 as $u) << k;
+                // The low `k` bits: `self - floor * 2^k`, in `[0, 2^k)`.
+                let fraction = (self as $u) & (one - 1);
+                // `2^(k - 1)`; zero when `k == 0`, where nothing rounds.
+                let half = one >> 1;
+                // The sign bit; `self >= 0` would warn on the unsigned types.
+                let non_negative = !$signed || self >> (<$t>::BITS - 1) == 0;
+                // A tie rounds up for a non-negative value and stays at the
+                // floor for a negative one: away from zero either way.
+                let up = fraction > half || (fraction == half && half != 0 && non_negative);
+                // Rounding up needs `k >= 1`, so the floor is at most
+                // `MAX >> 1` and adding one can't overflow.
+                (self >> k) + up as $t
+            }
+
+            #[inline]
+            fn shr_trunc(self, index: BitIndex<$t>) -> $t {
+                let k = index.get();
+                // A negative value is biased by `2^k - 1`, so the flooring
+                // shift rounds it toward zero. The sum is taken in the
+                // unsigned type, where it wraps exactly as two's complement.
+                let negative = if $signed { (self >> (<$t>::BITS - 1)) as $u } else { 0 };
+                let bias = ((1 as $u) << k).wrapping_sub(1) & negative;
+                ((self as $u).wrapping_add(bias) as $t) >> k
+            }
         }
         }
 
@@ -662,7 +704,10 @@ macro_rules! bit_index_impl {
 }
 
 bit_index_impl!(
-    u8, u16, u32, u64, u128, usize, i8, i16, i32, i64, i128, isize
+    u8 => u8, false; u16 => u16, false; u32 => u32, false; u64 => u64, false;
+    u128 => u128, false; usize => usize, false;
+    i8 => u8, true; i16 => u16, true; i32 => u32, true; i64 => u64, true;
+    i128 => u128, true; isize => usize, true;
 );
 
 // ─────────────────────────────── NonZero bridge ───────────────────────────
@@ -1573,6 +1618,153 @@ mod tests {
         let x: Finite<f64> = 1.5f64.try_into().unwrap();
         assert_eq!(x.get(), 1.5);
         assert_eq!(Finite::<f64>::try_from(f64::NAN), Err(TypestateError));
+    }
+
+    /// `v / 2^k` rounded to nearest (ties away from zero) and toward zero,
+    /// computed exactly in `i128`. Valid while `v` and `2^k` fit `i128`
+    /// with room to double the remainder.
+    fn rounded_oracle(v: i128, k: u32) -> (i128, i128) {
+        let d = 1i128 << k;
+        let trunc = v / d;
+        let rem = v - trunc * d;
+        let nearest = if 2 * rem.abs() >= d {
+            trunc + v.signum()
+        } else {
+            trunc
+        };
+        (nearest, trunc)
+    }
+
+    macro_rules! rounding_exhaustive {
+        ($($t:ty),+) => {$(
+            for k in 0..<$t>::BITS {
+                let i = BitIndex::<$t>::new(k).unwrap();
+                for v in <$t>::MIN..=<$t>::MAX {
+                    let (nearest, trunc) = rounded_oracle(v as i128, k);
+                    assert_eq!(v.shr_round(i) as i128, nearest, "{v} >> {k}");
+                    assert_eq!(v.shr_trunc(i) as i128, trunc, "{v} >> {k}");
+                }
+            }
+        )+};
+    }
+
+    #[test]
+    fn rounding_shifts_exhaustive_8_bit() {
+        rounding_exhaustive!(u8, i8);
+    }
+
+    // Safe code, so Miri has nothing to check, and the sweep is slow there.
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn rounding_shifts_exhaustive_16_bit() {
+        rounding_exhaustive!(u16, i16);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn rounding_shifts_wide_edges() {
+        // Values around every power of two (exact, ties, one either side),
+        // the extremes, and a fixed pseudo-random spread.
+        macro_rules! edges {
+            ($($t:ty),+) => {$(
+                let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+                let mut values = [0 as $t; 8 * <$t>::BITS as usize + 260];
+                let mut n = 0;
+                for v in [<$t>::MIN, <$t>::MAX, 0, 1] {
+                    values[n] = v;
+                    n += 1;
+                }
+                // Every power, the top bit included; wrapping, since for a
+                // signed type the top power is `MIN`.
+                for j in 0..<$t>::BITS {
+                    let p = (1 as $t) << j;
+                    let tie = p.wrapping_add(p >> 1);
+                    for v in [
+                        p,
+                        p.wrapping_sub(1),
+                        p.wrapping_add(1),
+                        tie,
+                        p.wrapping_neg(),
+                        p.wrapping_add(1).wrapping_neg(),
+                        p.wrapping_sub(1).wrapping_neg(),
+                        tie.wrapping_neg(),
+                    ] {
+                        values[n] = v;
+                        n += 1;
+                    }
+                }
+                while n < values.len() {
+                    state ^= state << 13;
+                    state ^= state >> 7;
+                    state ^= state << 17;
+                    values[n] = state as $t;
+                    n += 1;
+                }
+                for k in 0..<$t>::BITS {
+                    let i = BitIndex::<$t>::new(k).unwrap();
+                    for &v in &values {
+                        let (nearest, trunc) = rounded_oracle(v as i128, k);
+                        assert_eq!(v.shr_round(i) as i128, nearest, "{v} >> {k}");
+                        assert_eq!(v.shr_trunc(i) as i128, trunc, "{v} >> {k}");
+                    }
+                }
+            )+};
+        }
+        edges!(u32, i32, u64, i64);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn rounding_shifts_128_bit() {
+        // No wider type for an oracle: check the defining identities instead.
+        // `v = floor * 2^k + rem` with `rem` in `[0, 2^k)`; truncation adds
+        // one to a negative inexact floor, rounding adds one above half and
+        // on a non-negative tie.
+        fn check_i128(v: i128, k: u32) {
+            let i = BitIndex::<i128>::new(k).unwrap();
+            let floor = v >> k;
+            let rem = (v as u128) & ((1u128 << k) - 1);
+            let half = (1u128 << k) >> 1;
+            let up = half != 0 && (rem > half || (rem == half && v >= 0));
+            assert_eq!(v.shr_round(i), floor + up as i128, "{v} >> {k}");
+            assert_eq!(
+                v.shr_trunc(i),
+                floor + (v < 0 && rem != 0) as i128,
+                "{v} >> {k}"
+            );
+        }
+        fn check_u128(v: u128, k: u32) {
+            let i = BitIndex::<u128>::new(k).unwrap();
+            let rem = v & ((1u128 << k) - 1);
+            let half = (1u128 << k) >> 1;
+            assert_eq!(
+                v.shr_round(i),
+                (v >> k) + (half != 0 && rem >= half) as u128
+            );
+            assert_eq!(v.shr_trunc(i), v >> k);
+        }
+        for k in 0..128 {
+            for j in 0..127 {
+                let p = 1i128 << j;
+                for v in [
+                    p,
+                    p - 1,
+                    p + 1,
+                    p + (p >> 1),
+                    -p,
+                    -p - 1,
+                    -p + 1,
+                    -p - (p >> 1),
+                ] {
+                    check_i128(v, k);
+                    check_u128(v as u128, k);
+                }
+            }
+            for v in [i128::MIN, i128::MAX, -1, 0, 1] {
+                check_i128(v, k);
+                check_u128(v as u128, k);
+            }
+        }
     }
 
     #[test]
