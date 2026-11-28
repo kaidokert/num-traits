@@ -377,7 +377,8 @@ fn wide_carrier_proves_every_position() {
 /// is a power of two at a position up to 63. `PrimBits` and `IsPowerOfTwo` are
 /// safe traits, so the proofs must stay sound against this: their accessors
 /// tell the optimiser `position < 8 * size_of::<T>()`, and the generic
-/// constructors check that bound instead of trusting the claimed width.
+/// constructors check that bound instead of trusting the claimed width or
+/// exponent.
 #[derive(Copy, Clone, Debug)]
 struct Liar(u8);
 

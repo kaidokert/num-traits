@@ -365,8 +365,8 @@ impl<T: HasBitPos> PowerOfTwo<T> {
     {
         if value.is_power_of_two() {
             // A power of two's exponent is its trailing-zero count, which
-            // needs no width: a carrier whose width varies by value (its
-            // `ZERO` narrower than `value`) gets the same answer.
+            // needs no width, so it holds for a carrier whose width varies
+            // by value (its `ZERO` narrower than `value`).
             let exp = value.trailing_zeros();
             if !fits_storage::<T>(exp) {
                 return None;
