@@ -3,7 +3,7 @@
 //! it is still there.
 #![no_std]
 
-use const_num_traits::{BitIndex, NonMin, NonNegative, Positive, PowerOfTwo};
+use const_num_traits::{BitIndex, BitIndexOps, NonMin, NonNegative, Positive, PowerOfTwo};
 
 // ── no overflow or division-by-zero panic ──────────────────────────────────
 
@@ -77,6 +77,31 @@ pub fn nomask_shift_u32(v: u32, s: BitIndex<u32>) -> u32 {
 #[no_mangle]
 pub fn nomask_complement_u32(v: u32, s: BitIndex<u32>) -> u32 {
     v << (31 - s.get())
+}
+
+#[no_mangle]
+pub fn nomask_shr_round_i32(v: i32, s: BitIndex<i32>) -> i32 {
+    v.shr_round(s)
+}
+
+#[no_mangle]
+pub fn nomask_shr_round_i64(v: i64, s: BitIndex<i64>) -> i64 {
+    v.shr_round(s)
+}
+
+#[no_mangle]
+pub fn nomask_shr_trunc_i32(v: i32, s: BitIndex<i32>) -> i32 {
+    v.shr_trunc(s)
+}
+
+#[no_mangle]
+pub fn nomask_shr_trunc_i64(v: i64, s: BitIndex<i64>) -> i64 {
+    v.shr_trunc(s)
+}
+
+#[no_mangle]
+pub fn nopanic_shr_round_u64(v: u64, s: BitIndex<u64>) -> u64 {
+    v.shr_round(s)
 }
 
 #[no_mangle]
